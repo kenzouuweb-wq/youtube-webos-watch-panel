@@ -25,7 +25,13 @@ import { REMOTE_KEYS, SYNTHETIC_KEY_FLAG, sendKey } from '../../core/remote.js';
 import { isOptionsPanelVisible } from '../../ui/panel/panel.js';
 import { createLogger } from '../../core/log.js';
 import { fetchMore, getFeedSources, mixFeed, rememberShown, setWatching } from './feed.js';
-import { showMetadata, toggleMetadataDescription } from './metadata.js';
+import {
+  showMetadata,
+  toggleMetadataDescription,
+  metaActions,
+  metaFocusAction,
+  metaPressAction
+} from './metadata.js';
 import { ResolveCommandRegistry } from '../../hooks/resolve-command.ts';
 
 const log = createLogger('WatchPanel');
@@ -84,8 +90,10 @@ html.${OPEN_CLASS} #ytaf-wd { display: block; }
 #ytaf-wd .ytaf-wd-statline { display: flex; align-items: center; justify-content: space-between; margin: 0.8vh 0 0; }
 #ytaf-wd .ytaf-wd-views { flex: none; font-size: 1.1vw; opacity: 0.72; }
 #ytaf-wd .ytaf-wd-actions { flex: none; display: flex; align-items: center; }
-#ytaf-wd .ytaf-wd-pill { display: flex; align-items: center; height: 3.4vh; margin-left: 0.7vw; padding: 0 1vw; border-radius: 999px; background: rgba(255, 255, 255, 0.13); font-size: 1.05vw; white-space: nowrap; }
-#ytaf-wd .ytaf-wd-icon { margin-right: 0.5vw; font-size: 1.15vw; line-height: 1; }
+#ytaf-wd .ytaf-wd-pill { display: flex; align-items: center; height: 3.6vh; margin-left: 0.7vw; padding: 0 1.1vw; border-radius: 999px; background: rgba(62, 166, 255, 0.18); color: #d6e9ff; font-size: 1.05vw; white-space: nowrap; }
+#ytaf-wd .ytaf-wd-pill.ytaf-wd-focus { background: rgba(62, 166, 255, 0.45); box-shadow: 0 0 0 0.2vw #fff; }
+#ytaf-wd .ytaf-wd-icon { display: flex; align-items: center; margin-right: 0.45vw; color: #3ea6ff; }
+#ytaf-wd .ytaf-wd-sub { background: #3ea6ff; color: #06121f; font-weight: bold; }
 #ytaf-wd .ytaf-wd-chrow { display: flex; align-items: center; margin: 1.3vh 0 0; }
 #ytaf-wd .ytaf-wd-avatar { flex: none; display: flex; align-items: center; justify-content: center; width: 3vw; height: 3vw; border-radius: 50%; overflow: hidden; background: #3a3a3a; }
 #ytaf-wd .ytaf-wd-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -93,7 +101,7 @@ html.${OPEN_CLASS} #ytaf-wd { display: block; }
 #ytaf-wd .ytaf-wd-chcol { min-width: 0; margin-left: 0.9vw; }
 #ytaf-wd .ytaf-wd-chan { font-size: 1.25vw; font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #ytaf-wd .ytaf-wd-subs { margin-top: 0.15vh; font-size: 1vw; opacity: 0.65; }
-#ytaf-wd .ytaf-wd-desc { margin: 1.2vh 0 0; padding: 0.9vw 1.1vw; border-radius: 0.8vw; background: rgba(255, 255, 255, 0.1); font-size: 1.05vw; line-height: 1.45; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+#ytaf-wd .ytaf-wd-desc { margin: 1.2vh 0 0; padding: 0.9vw 1.1vw; border-radius: 0.8vw; background: rgba(62, 166, 255, 0.1); font-size: 1.05vw; line-height: 1.45; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 #ytaf-wd .ytaf-wd-desc.ytaf-wd-open { -webkit-line-clamp: 8; }
 #ytaf-wd .ytaf-wd-hint { margin-top: 0.4vh; font-size: 0.95vw; opacity: 0.55; }
 `;
@@ -119,6 +127,8 @@ let animTimer = 0;
 let goTimer = 0;
 // Checks while open that the watch page is still the page, so the layout never outlives its video.
 let guardTimer = 0;
+// -1 while the list has the remote, otherwise the button of the info block that has it.
+let metaFocus = -1;
 // Key codes whose keyup is still to be swallowed (the keydown was ours).
 const swallowUp = {};
 
@@ -371,6 +381,18 @@ function stopGuard() {
   guardTimer = 0;
 }
 
+/**
+ * Hands the remote to the info block's buttons (the row under the title) from the first list entry,
+ * so like, dislike, Description and Subscribe can be pressed with the OK key.
+ */
+function enterMetaRow() {
+  if (!metaActions().length) return false;
+  metaFocus = 0;
+  metaFocusAction(0);
+  if (rows[index]) rows[index].classList.remove(FOCUS_CLASS);
+  return true;
+}
+
 /** Switches the transition on for the time a layout change takes, then off again. */
 function animate() {
   const cl = document.documentElement.classList;
@@ -406,6 +428,7 @@ function openPanel(mixed) {
   updateCount();
   window.__ytafWatchPanelStats = s;
   log.info('Panel open:', JSON.stringify(s));
+  metaFocus = -1;
   open = true;
   animate();
   document.documentElement.classList.add(OPEN_CLASS);
@@ -422,6 +445,8 @@ function closePanel(toControls, instant) {
   if (!open) return;
   open = false;
   stopGuard();
+  if (metaFocus >= 0) metaFocusAction(-1);
+  metaFocus = -1;
   if (rows[index]) rows[index].classList.remove(FOCUS_CLASS);
   if (instant === true) {
     clearTimeout(animTimer);
@@ -491,11 +516,31 @@ function onKeyDown(evt) {
     return;
   }
   consume(evt);
+  if (metaFocus >= 0) {
+    const count = metaActions().length;
+    if (code === KEY_LEFT || code === KEY_RIGHT) {
+      if (count) {
+        metaFocus = (metaFocus + (code === KEY_RIGHT ? 1 : count - 1)) % count;
+        metaFocusAction(metaFocus);
+      }
+      return;
+    }
+    if (code === KEY_ENTER) {
+      metaPressAction(metaFocus);
+      return;
+    }
+    if (code === KEY_DOWN) {
+      metaFocusAction(-1);
+      metaFocus = -1;
+      if (rows[index]) rows[index].classList.add(FOCUS_CLASS);
+      return;
+    }
+  }
   if (code === KEY_DOWN) {
     if (index < rows.length - 1) focusRow(index + 1);
   } else if (code === KEY_UP) {
     if (index > 0) focusRow(index - 1);
-    else closePanel(true);
+    else if (!enterMetaRow()) closePanel(true);
   } else if (code === KEY_LEFT) {
     closePanel(true);
   } else if (code === KEY_ENTER) {

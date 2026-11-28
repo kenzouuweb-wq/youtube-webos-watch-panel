@@ -27,6 +27,13 @@ const SUB_LINE_RE = /^\d[\d.,]*[KMB]?\s+subscribers?$/i;
 // The description body of YouTube's own watch metadata, when the page renders it.
 const DESC_SELECTOR =
   'ytlr-expandable-video-description-body-renderer, ytlr-video-description-renderer, [idomkey="description"]';
+// The thumbs, drawn as shapes rather than emoji: a TV font renders emoji as coloured pictures, which
+// is not what the rest of the row looks like.
+const ICON_LIKE =
+  '<svg viewBox="0 0 24 24" width="1.35vw" height="1.35vw" fill="currentColor"><path d="M2 21h3V9H2v12zm19-10.5c0-.8-.7-1.5-1.5-1.5h-5.2l.8-3.9v-.3c0-.3-.1-.6-.3-.8L13.9 3l-5.7 5.7c-.3.3-.4.6-.4 1V19c0 .8.7 1.5 1.5 1.5h7.4c.6 0 1.1-.4 1.3-1l1.9-6.6c.1-.2.1-.3.1-.4z"/></svg>';
+const ICON_DISLIKE =
+  '<svg viewBox="0 0 24 24" width="1.35vw" height="1.35vw" fill="currentColor"><path d="M22 3h-3v12h3V3zM3 13.5c0 .8.7 1.5 1.5 1.5h5.2l-.8 3.9v.3c0 .3.1.6.3.8l1 1 5.7-5.7c.3-.3.4-.6.4-1V5c0-.8-.7-1.5-1.5-1.5H7.4c-.6 0-1.1.4-1.3 1L4.1 11c-.1.2-.1.3-.1.4z"/></svg>';
+
 // The avatar and the subscriber count can land a moment after the panel opens.
 const RELOOK_MS = 1500;
 
@@ -103,17 +110,18 @@ function mount() {
   const views = add(statline, 'ytaf-wd-views');
   const actions = add(statline, 'ytaf-wd-actions');
   const likePill = add(actions, 'ytaf-wd-pill');
-  const likeIcon = document.createElement('span');
-  likeIcon.className = 'ytaf-wd-icon';
-  likeIcon.textContent = '\uD83D\uDC4D';
-  likePill.appendChild(likeIcon);
+  const likeIcon = add(likePill, 'ytaf-wd-icon');
+  likeIcon.innerHTML = ICON_LIKE;
   const like = add(likePill, 'ytaf-wd-count');
   const dislikePill = add(actions, 'ytaf-wd-pill');
-  const dislikeIcon = document.createElement('span');
-  dislikeIcon.className = 'ytaf-wd-icon';
-  dislikeIcon.textContent = '\uD83D\uDC4E';
-  dislikePill.appendChild(dislikeIcon);
+  const dislikeIcon = add(dislikePill, 'ytaf-wd-icon');
+  dislikeIcon.innerHTML = ICON_DISLIKE;
   const dislike = add(dislikePill, 'ytaf-wd-count');
+  // These two are shown only when YouTube's own controls are found, and they press those controls.
+  const descBtn = add(actions, 'ytaf-wd-pill');
+  descBtn.textContent = 'Description';
+  const subBtn = add(actions, 'ytaf-wd-pill ytaf-wd-sub');
+  subBtn.textContent = 'Subscribe';
 
   const row = add(root, 'ytaf-wd-chrow');
   const avatar = add(row, 'ytaf-wd-avatar');
@@ -135,6 +143,8 @@ function mount() {
     like: like,
     dislikePill: dislikePill,
     dislike: dislike,
+    descBtn: descBtn,
+    subBtn: subBtn,
     avatar: avatar,
     initial: initial,
     chan: chan,
@@ -267,6 +277,80 @@ function pageLines() {
   };
   walk(document.body, 0);
   return out;
+}
+
+// YouTube's own like, dislike, Description and Subscribe controls, once they have been found. The
+// buttons in the info block press these, so the action is YouTube's own and not a copy of it.
+let controls = null;
+
+/**
+ * The first button of the app whose label names one of the wanted words, or null. Labels are read
+ * from `aria-label` and `idomkey`, which is what the TV app's buttons carry.
+ */
+function findControl(match) {
+  let found = null;
+  const visit = (n, depth) => {
+    if (!n || found || depth > 24 || n.nodeType !== 1) return;
+    const tag = n.tagName;
+    const role = (n.getAttribute('role') || '').toLowerCase();
+    if (tag === 'BUTTON' || tag === 'YTLR-BUTTON-RENDERER' || role === 'button') {
+      const label = (n.getAttribute('aria-label') || '') + ' ' + (n.getAttribute('idomkey') || '');
+      if (match(label.toLowerCase())) {
+        found = n;
+        return;
+      }
+    }
+    const kids = n.children;
+    for (let i = 0; i < kids.length; i++) {
+      visit(kids[i], depth + 1);
+      if (found) return;
+    }
+    if (n.shadowRoot) visit(n.shadowRoot, depth + 1);
+  };
+  visit(document.body, 0);
+  return found;
+}
+
+/** The app's controls, looked up the first time they are needed. */
+function findControls() {
+  if (controls) return controls;
+  controls = {
+    dislike: findControl((l) => l.indexOf('dislike') >= 0),
+    like: findControl((l) => l.indexOf('like') >= 0 && l.indexOf('dislike') < 0),
+    description: findControl((l) => l.indexOf('description') >= 0),
+    subscribe: findControl((l) => l.indexOf('subscribe') >= 0)
+  };
+  return controls;
+}
+
+/** The buttons of the info block that can be pressed with the remote, in the order drawn. */
+export function metaActions() {
+  if (!els) return [];
+  const c = findControls();
+  const out = [];
+  if (c.like) out.push({ key: 'like', el: els.likePill });
+  if (c.dislike) out.push({ key: 'dislike', el: els.dislikePill });
+  if (c.description) out.push({ key: 'description', el: els.descBtn });
+  if (c.subscribe) out.push({ key: 'subscribe', el: els.subBtn });
+  return out;
+}
+
+/** Rings the button at `index`, or none when `index` is below 0. */
+export function metaFocusAction(index) {
+  const list = metaActions();
+  for (let i = 0; i < list.length; i++) list[i].el.classList.toggle('ytaf-wd-focus', i === index);
+}
+
+/** Presses the app's control behind the button at `index`; false when there is none. */
+export function metaPressAction(index) {
+  const list = metaActions();
+  const item = list[index];
+  if (!item) return false;
+  const control = findControls()[item.key];
+  if (!control) return false;
+  if (typeof control.click === 'function') control.click();
+  else control.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  return true;
 }
 
 /**
@@ -428,6 +512,9 @@ export function showMetadata(current, place) {
   els.desc.style.display = desc ? '' : 'none';
   els.hint.textContent = current.description ? 'Press RIGHT to read more' : '';
 
+  const found = findControls();
+  els.descBtn.style.display = found.description ? '' : 'none';
+  els.subBtn.style.display = found.subscribe ? '' : 'none';
   setText(els.like, '');
   setText(els.dislike, '');
   els.likePill.style.display = 'none';
