@@ -84,6 +84,23 @@ function mount() {
   root.id = ROOT_ID;
   const title = add(root, 'ytaf-wd-title');
 
+  // The desktop site's line under the title: the view count on the left, the thumbs on the right.
+  const statline = add(root, 'ytaf-wd-statline');
+  const views = add(statline, 'ytaf-wd-views');
+  const actions = add(statline, 'ytaf-wd-actions');
+  const likePill = add(actions, 'ytaf-wd-pill');
+  const likeIcon = document.createElement('span');
+  likeIcon.className = 'ytaf-wd-icon';
+  likeIcon.textContent = '\uD83D\uDC4D';
+  likePill.appendChild(likeIcon);
+  const like = add(likePill, 'ytaf-wd-count');
+  const dislikePill = add(actions, 'ytaf-wd-pill');
+  const dislikeIcon = document.createElement('span');
+  dislikeIcon.className = 'ytaf-wd-icon';
+  dislikeIcon.textContent = '\uD83D\uDC4E';
+  dislikePill.appendChild(dislikeIcon);
+  const dislike = add(dislikePill, 'ytaf-wd-count');
+
   const row = add(root, 'ytaf-wd-chrow');
   const avatar = add(row, 'ytaf-wd-avatar');
   const initial = document.createElement('span');
@@ -93,24 +110,21 @@ function mount() {
   const chan = add(col, 'ytaf-wd-chan');
   const subs = add(col, 'ytaf-wd-subs');
 
-  const stats = add(root, 'ytaf-wd-stats');
-  const views = add(stats, 'ytaf-wd-chip');
-  const like = add(stats, 'ytaf-wd-chip');
-  const dislike = add(stats, 'ytaf-wd-chip');
-
   const desc = add(root, 'ytaf-wd-desc');
   const hint = add(root, 'ytaf-wd-hint');
   document.body.appendChild(root);
 
   els = {
     title: title,
+    views: views,
+    likePill: likePill,
+    like: like,
+    dislikePill: dislikePill,
+    dislike: dislike,
     avatar: avatar,
     initial: initial,
     chan: chan,
     subs: subs,
-    views: views,
-    like: like,
-    dislike: dislike,
     desc: desc,
     hint: hint,
     avatarSrc: ''
@@ -283,8 +297,10 @@ function showVotes(votes) {
   if (!votes) return;
   const likes = typeof votes.likes === 'number' ? votes.likes : null;
   const dislikes = typeof votes.dislikes === 'number' ? votes.dislikes : null;
-  setText(els.like, likes === null ? '' : '\uD83D\uDC4D ' + compact(likes));
-  setText(els.dislike, dislikes === null ? '' : '\uD83D\uDC4E ' + compact(dislikes));
+  setText(els.like, likes === null ? '' : compact(likes));
+  setText(els.dislike, dislikes === null ? '' : compact(dislikes));
+  els.likePill.style.display = likes === null ? 'none' : '';
+  els.dislikePill.style.display = dislikes === null ? 'none' : '';
   // The view count from the player response is exact; this one is the fallback.
   if (!els.views.textContent && typeof votes.viewCount === 'number') {
     setText(els.views, grouped(votes.viewCount) + ' views');
@@ -329,11 +345,11 @@ export function showMetadata(current, place) {
   descOpen = false;
   els.desc.classList.remove(DESC_OPEN_CLASS);
   els.title.textContent = title;
-  els.chan.textContent = channel;
 
   const views = countOf(current.views || dom.views);
   setText(els.views, views > 0 ? grouped(views) + ' views' : '');
 
+  els.chan.textContent = channel;
   const owner = readOwner();
   setAvatar(owner.avatar || dom.avatar, channel);
   setText(els.subs, owner.subs || dom.subs);
@@ -345,6 +361,8 @@ export function showMetadata(current, place) {
 
   setText(els.like, '');
   setText(els.dislike, '');
+  els.likePill.style.display = 'none';
+  els.dislikePill.style.display = 'none';
   loadVotes(current.id);
 
   clearTimeout(relookTimer);
