@@ -20,6 +20,9 @@ const DESC_OPEN_CLASS = 'ytaf-wd-open';
 const OWNER_SELECTOR = 'ytlr-video-owner-renderer, ytlr-watch-metadata';
 const SUBSCRIBERS_RE = /(\d[\d.,]*[KMB]?\s+subscribers?)/i;
 const VIEWS_RE = /(\d[\d.,]*[KMB]?)\s+views?/i;
+// A whole line of the page that is exactly a count: "1.4M views", "1.2M subscribers".
+const VIEW_LINE_RE = /^(\d[\d.,]*[KMB]?)\s+views?$/i;
+const SUB_LINE_RE = /^\d[\d.,]*[KMB]?\s+subscribers?$/i;
 // The description body of YouTube's own watch metadata, when the page renders it.
 const DESC_SELECTOR =
   'ytlr-expandable-video-description-body-renderer, ytlr-video-description-renderer, [idomkey="description"]';
@@ -58,8 +61,18 @@ function grouped(n) {
 /** A view count as a number: 123456, "123456", or the page's "4,723,124 views". 0 when unknown. */
 function countOf(value) {
   if (typeof value === 'number') return value;
-  const digits = String(value || '').replace(/\D/g, '');
-  return digits ? Number(digits) : 0;
+  const m = /(\d[\d.,]*)\s*([KMB])?/i.exec(String(value || ''));
+  if (!m) return 0;
+  const n = Number(m[1].replace(/,/g, ''));
+  if (!isFinite(n)) return 0;
+  const mult = m[2] ? { k: 1000, m: 1000000, b: 1000000000 }[m[2].toLowerCase()] : 1;
+  return Math.round(n * mult);
+}
+
+/** The id of the video the page is on, from the URL, or ''. */
+function videoIdFromUrl() {
+  const m = /[?&]v=([\w-]{11})/.exec(window.location.hash || window.location.search || '');
+  return m ? m[1] : '';
 }
 
 /** 1234 as "1.2K", 1234567 as "1.2M": the short form YouTube uses on its buttons. */
@@ -112,6 +125,8 @@ function mount() {
 
   const desc = add(root, 'ytaf-wd-desc');
   const hint = add(root, 'ytaf-wd-hint');
+  // Only filled when the channel could not be found: the page's own lines, for the next build.
+  const probe = add(root, 'ytaf-wd-probe');
   document.body.appendChild(root);
 
   els = {
@@ -127,6 +142,7 @@ function mount() {
     subs: subs,
     desc: desc,
     hint: hint,
+    probe: probe,
     avatarSrc: ''
   };
   return els;
@@ -220,6 +236,42 @@ function findAvatar(node) {
 }
 
 /**
+ * Every text line of the app's page, in document order, leaving out our own blocks and the tags
+ * that hold no visible text. The watch page on this TV keeps parts of its metadata in places that
+ * differ between versions, so the counts are found by their shape ("1.4M views") rather than by
+ * knowing which element holds them.
+ */
+function pageLines() {
+  const out = [];
+  const walk = (n, depth) => {
+    if (!n || depth > 20 || out.length > 3000) return;
+    if (n.nodeType === 3) {
+      const t = (n.nodeValue || '').replace(/\s+/g, ' ').trim();
+      if (t) out.push(t);
+      return;
+    }
+    if (n.nodeType !== 1 && n.nodeType !== 11) return;
+    if (n.nodeType === 1) {
+      const tag = n.tagName;
+      if (
+        n.id === ROOT_ID ||
+        n.id === 'ytaf-wp' ||
+        tag === 'SCRIPT' ||
+        tag === 'STYLE' ||
+        tag === 'NOSCRIPT'
+      ) {
+        return;
+      }
+    }
+    const kids = n.childNodes;
+    if (kids) for (let i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+    if (n.shadowRoot) walk(n.shadowRoot, depth + 1);
+  };
+  walk(document.body, 0);
+  return out;
+}
+
+/**
  * What YouTube's own watch metadata shows for this video: title, channel name, subscriber count,
  * view count, description and avatar. The player response can arrive after the layout was opened,
  * and on this TV app it carries little more than the video id, so this is where most of it comes
@@ -263,6 +315,28 @@ function readDomMeta() {
     out.channel = before || (subsAt > 0 ? lines[subsAt - 1].trim() : '');
   }
   if (region) out.avatar = findAvatar(region);
+
+  if (!out.channel || !out.subs || !out.views) {
+    const lines = pageLines();
+    for (let i = 0; i < lines.length && !out.subs; i++) {
+      if (SUB_LINE_RE.test(lines[i])) {
+        out.subs = lines[i].trim();
+        if (i > 0) out.channel = lines[i - 1].trim();
+      }
+    }
+    if (!out.views) {
+      for (let i = 0; i < lines.length; i++) {
+        const m = VIEW_LINE_RE.exec(lines[i]);
+        if (m) {
+          out.views = m[1].trim();
+          break;
+        }
+      }
+    }
+    // Nothing found means the page is not showing it where it can be read; the lines above are
+    // printed under the block so the next build can read the right place.
+    if (!out.channel) out.probe = lines.length + ': ' + lines.slice(0, 12).join(' | ');
+  }
 
   const descEl = document.querySelector(DESC_SELECTOR);
   if (descEl) {
@@ -363,7 +437,8 @@ export function showMetadata(current, place) {
   setText(els.dislike, '');
   els.likePill.style.display = 'none';
   els.dislikePill.style.display = 'none';
-  loadVotes(current.id);
+  setText(els.probe, channel ? '' : dom.probe || 'no channel, no lines');
+  loadVotes(current.id || videoIdFromUrl());
 
   clearTimeout(relookTimer);
   relookTimer = setTimeout(() => {
@@ -374,6 +449,7 @@ export function showMetadata(current, place) {
     // The player response and the watch metadata can both land after the first fill.
     if (!els.title.textContent) els.title.textContent = again.title;
     if (!els.chan.textContent) els.chan.textContent = again.channel;
+    setText(els.probe, els.chan.textContent ? '' : again.probe || 'no channel, no lines');
     if (!els.views.textContent && again.views) {
       setText(els.views, grouped(countOf(again.views)) + ' views');
     }
