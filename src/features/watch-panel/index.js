@@ -20,7 +20,6 @@
 import { SELECTORS } from '../../core/selectors.js';
 import { isWatchPage } from '../../core/page-state.js';
 import { REMOTE_KEYS, SYNTHETIC_KEY_FLAG, sendKey } from '../../core/remote.js';
-import { handleLaunch } from '../../core/launch.js';
 import { isOptionsPanelVisible } from '../../ui/panel/panel.js';
 import { createLogger } from '../../core/log.js';
 import { getFeedSources, mixFeed, rememberShown, setWatching } from './feed.js';
@@ -205,13 +204,19 @@ function openPanel(mixed) {
 
 /**
  * Closes the layout and puts the video back full screen. `toControls`: also press UP for YouTube,
- * so its own controls show once the video is big again.
+ * so its own controls show once the video is big again. `instant`: no animation (used right before
+ * a new video loads, so the player is never caught half-way between two sizes).
  */
-function closePanel(toControls) {
+function closePanel(toControls, instant) {
   if (!open) return;
   open = false;
   if (rows[index]) rows[index].classList.remove(FOCUS_CLASS);
-  animate();
+  if (instant === true) {
+    clearTimeout(animTimer);
+    document.documentElement.classList.remove(ANIM_CLASS);
+  } else {
+    animate();
+  }
   document.documentElement.classList.remove(OPEN_CLASS);
   if (toControls) {
     setTimeout(() => {
@@ -220,15 +225,18 @@ function closePanel(toControls) {
   }
 }
 
-/** Plays a feed item: the same hash route YouTube's own tiles use; a reload only if YouTube ignores it. */
+/**
+ * Plays a feed item through the same hash route YouTube's own tiles use. There is no page-load
+ * fallback: a reload sends the app back through the account picker, so if YouTube ever ignores
+ * the route the current video simply keeps playing.
+ */
 function playItem(item) {
-  closePanel(false);
+  closePanel(false, true);
   window.location.hash = '#/watch?v=' + item.id;
   clearTimeout(goTimer);
   goTimer = setTimeout(() => {
-    if (isWatchPage() && currentVideoId() !== item.id) {
-      log.warn('Hash route ignored, opening the video with a page load');
-      handleLaunch({ contentTarget: 'v=' + item.id });
+    if (isWatchPage() && getFeedSources().current.id !== item.id && currentVideoId() !== item.id) {
+      log.warn('Hash route not taken up by YouTube for', item.id);
     }
   }, 3000);
 }
