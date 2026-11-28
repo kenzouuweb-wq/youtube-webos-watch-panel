@@ -8,6 +8,7 @@
 // avatar and subscriber count from YouTube's own metadata in the page. A value
 // that is not known is left out of the block; nothing here is made up.
 import { getCachedVotes, fetchVotes, setCachedVotes } from '../return-dislike/api.js';
+import { fetchVideoInfo } from './video-info.js';
 import { SELECTORS } from '../../core/selectors.js';
 import { createLogger } from '../../core/log.js';
 
@@ -125,8 +126,6 @@ function mount() {
 
   const desc = add(root, 'ytaf-wd-desc');
   const hint = add(root, 'ytaf-wd-hint');
-  // Only filled when the channel could not be found: the page's own lines, for the next build.
-  const probe = add(root, 'ytaf-wd-probe');
   document.body.appendChild(root);
 
   els = {
@@ -142,7 +141,6 @@ function mount() {
     subs: subs,
     desc: desc,
     hint: hint,
-    probe: probe,
     avatarSrc: ''
   };
   return els;
@@ -333,9 +331,6 @@ function readDomMeta() {
         }
       }
     }
-    // Nothing found means the page is not showing it where it can be read; the lines above are
-    // printed under the block so the next build can read the right place.
-    if (!out.channel) out.probe = lines.length + ': ' + lines.slice(0, 12).join(' | ');
   }
 
   const descEl = document.querySelector(DESC_SELECTOR);
@@ -437,8 +432,20 @@ export function showMetadata(current, place) {
   setText(els.dislike, '');
   els.likePill.style.display = 'none';
   els.dislikePill.style.display = 'none';
-  setText(els.probe, channel ? '' : dom.probe || 'no channel, no lines');
-  loadVotes(current.id || videoIdFromUrl());
+  const id = current.id || videoIdFromUrl();
+  loadVotes(id);
+  if (!title || !channel) {
+    fetchVideoInfo(id)
+      .then((info) => {
+        if (!els.title.textContent && info.title) els.title.textContent = info.title;
+        if (!els.chan.textContent && info.channel) {
+          els.chan.textContent = info.channel;
+          setAvatar(els.avatarSrc, info.channel);
+        }
+        if (els.title.textContent || els.chan.textContent) root.classList.remove(HIDDEN_CLASS);
+      })
+      .catch((e) => log.debug('Channel name unavailable:', e && e.message));
+  }
 
   clearTimeout(relookTimer);
   relookTimer = setTimeout(() => {
@@ -449,7 +456,6 @@ export function showMetadata(current, place) {
     // The player response and the watch metadata can both land after the first fill.
     if (!els.title.textContent) els.title.textContent = again.title;
     if (!els.chan.textContent) els.chan.textContent = again.channel;
-    setText(els.probe, els.chan.textContent ? '' : again.probe || 'no channel, no lines');
     if (!els.views.textContent && again.views) {
       setText(els.views, grouped(countOf(again.views)) + ' views');
     }

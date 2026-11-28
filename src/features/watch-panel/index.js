@@ -96,7 +96,6 @@ html.${OPEN_CLASS} #ytaf-wd { display: block; }
 #ytaf-wd .ytaf-wd-desc { margin: 1.2vh 0 0; padding: 0.9vw 1.1vw; border-radius: 0.8vw; background: rgba(255, 255, 255, 0.1); font-size: 1.05vw; line-height: 1.45; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 #ytaf-wd .ytaf-wd-desc.ytaf-wd-open { -webkit-line-clamp: 8; }
 #ytaf-wd .ytaf-wd-hint { margin-top: 0.4vh; font-size: 0.95vw; opacity: 0.55; }
-#ytaf-wd .ytaf-wd-probe { margin-top: 0.6vh; font-family: monospace; font-size: 0.8vw; line-height: 1.3; color: #7f7; word-wrap: break-word; }
 `;
 
 let open = false;
