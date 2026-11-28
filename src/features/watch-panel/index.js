@@ -207,8 +207,7 @@ function layoutGeometry() {
     scale: 0.62,
     tx: left,
     ty: top,
-    videoHeight: Math.round(width * 0.5625),
-    containerBottom: top + Math.round(width * 0.5625)
+    videoHeight: Math.round(width * 0.5625)
   };
   const container = document.getElementById(SELECTORS.PLAYER_CONTAINER);
   if (!container) return geo;
@@ -234,85 +233,7 @@ function layoutGeometry() {
   geo.tx = Math.round(left - cr.left - (picX - cr.left) * geo.scale);
   geo.ty = Math.round(top - cr.top - (picY - cr.top) * geo.scale);
   geo.videoHeight = Math.round(picH * geo.scale);
-  geo.containerBottom = Math.round(cr.top + geo.ty + cr.height * geo.scale);
   return geo;
-}
-
-// TEMPORARY, one build: prints what the info block got and where it landed, in a strip at the bottom
-// of the screen that neither the video nor the list covers. Removed as soon as the block is confirmed.
-let dbgEl = null;
-
-/** Shortens a value for the diagnostic line. */
-function brief(v, n) {
-  const t = String(v || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return t.length > n ? t.slice(0, n) + '\u2026' : t;
-}
-
-/** Writes the diagnostic strip (created the first time). */
-function updateDebug(geo, blockTop) {
-  if (!dbgEl) {
-    dbgEl = document.createElement('div');
-    const s = dbgEl.style;
-    s.position = 'fixed';
-    s.left = '1vw';
-    s.right = '1vw';
-    s.bottom = '0.5vh';
-    s.zIndex = '2147483000';
-    s.background = '#000';
-    s.color = '#7f7';
-    s.font = '0.95vw monospace';
-    s.lineHeight = '1.3';
-    s.whiteSpace = 'pre';
-    s.overflow = 'hidden';
-    document.body.appendChild(dbgEl);
-  }
-  dbgEl.style.display = '';
-  const c = getFeedSources().current;
-  const titleEl =
-    document.querySelector(SELECTORS.TITLE_TEXT) ||
-    document.querySelector(SELECTORS.TITLE_TEXT_TRAY);
-  const owner = document.querySelector('ytlr-video-owner-renderer');
-  const block = document.getElementById('ytaf-wd');
-  const br = block ? block.getBoundingClientRect() : null;
-  const container = document.getElementById(SELECTORS.PLAYER_CONTAINER);
-  const cz = container ? getComputedStyle(container).zIndex : 'no-container';
-  dbgEl.textContent =
-    'cur id=' +
-    (c.id || '-') +
-    ' t="' +
-    brief(c.title, 30) +
-    '" ch="' +
-    brief(c.channel, 16) +
-    '" v=' +
-    (c.views || '-') +
-    '\ndom ' +
-    (titleEl ? 't="' + brief(titleEl.textContent, 28) + '"' : 'NO-TITLE-EL') +
-    ' owner=' +
-    (owner ? 'y' : 'n') +
-    '\nblk ' +
-    (block
-      ? (block.classList.contains('ytaf-wd-off') ? 'OFF' : 'on') +
-        ' y=' +
-        Math.round(br.top) +
-        ' h=' +
-        Math.round(br.height) +
-        ' z=' +
-        getComputedStyle(block).zIndex
-      : 'none') +
-    '\ngeo vh=' +
-    window.innerHeight +
-    ' vw=' +
-    window.innerWidth +
-    ' picH=' +
-    geo.videoHeight +
-    ' cb=' +
-    geo.containerBottom +
-    ' top=' +
-    Math.round(blockTop) +
-    ' pz=' +
-    cz;
 }
 
 /** Hands the measured place to the transform (the CSS reads these three). */
@@ -478,11 +399,6 @@ function openPanel(mixed) {
     top: geo.top + geo.videoHeight + Math.round(window.innerHeight * 0.025),
     width: geo.width
   });
-  updateDebug(geo, geo.top + geo.videoHeight + Math.round(window.innerHeight * 0.025));
-  setTimeout(
-    () => updateDebug(geo, geo.top + geo.videoHeight + Math.round(window.innerHeight * 0.025)),
-    1800
-  );
   const s = mixed.stats;
   updateCount();
   window.__ytafWatchPanelStats = s;
@@ -503,7 +419,6 @@ function closePanel(toControls, instant) {
   if (!open) return;
   open = false;
   stopGuard();
-  if (dbgEl) dbgEl.style.display = 'none';
   if (rows[index]) rows[index].classList.remove(FOCUS_CLASS);
   if (instant === true) {
     clearTimeout(animTimer);

@@ -19,6 +19,10 @@ const DESC_OPEN_CLASS = 'ytaf-wd-open';
 // YouTube's own metadata blocks an avatar and a subscriber count are read from.
 const OWNER_SELECTOR = 'ytlr-video-owner-renderer, ytlr-watch-metadata';
 const SUBSCRIBERS_RE = /(\d[\d.,]*[KMB]?\s+subscribers?)/i;
+const VIEWS_RE = /(\d[\d.,]*[KMB]?)\s+views?/i;
+// The description body of YouTube's own watch metadata, when the page renders it.
+const DESC_SELECTOR =
+  'ytlr-expandable-video-description-body-renderer, ytlr-video-description-renderer, [idomkey="description"]';
 // The avatar and the subscriber count can land a moment after the panel opens.
 const RELOOK_MS = 1500;
 
@@ -49,6 +53,13 @@ function grouped(n) {
   } catch {
     return String(n);
   }
+}
+
+/** A view count as a number: 123456, "123456", or the page's "4,723,124 views". 0 when unknown. */
+function countOf(value) {
+  if (typeof value === 'number') return value;
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits ? Number(digits) : 0;
 }
 
 /** 1234 as "1.2K", 1234567 as "1.2M": the short form YouTube uses on its buttons. */
@@ -127,25 +138,122 @@ function setAvatar(url, channel) {
 }
 
 /**
- * The title, channel name and subscriber count of YouTube's own watch metadata, when it is on the
- * page: the player response can arrive after the layout was opened, and this fills the gap.
+ * The text lines of a subtree, shadow roots included, in reading order. The TV app builds its
+ * components out of elements whose text sits inside their own shadow tree, where a plain
+ * textContent sees nothing; runs that share a line are joined back into one line.
+ */
+function textLines(node) {
+  const runs = [];
+  const walk = (n, depth) => {
+    if (!n || depth > 14) return;
+    if (n.nodeType === 3) {
+      const t = (n.nodeValue || '').replace(/\s+/g, ' ').trim();
+      if (!t) return;
+      const parent = n.parentElement;
+      const r = parent && parent.getBoundingClientRect ? parent.getBoundingClientRect() : null;
+      const onScreen = r && (r.width || r.height);
+      runs.push({ text: t, top: onScreen ? Math.round(r.top) : -1 });
+      return;
+    }
+    if (n.nodeType !== 1 && n.nodeType !== 11) return;
+    const kids = n.childNodes;
+    if (kids) for (let i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+    if (n.shadowRoot) walk(n.shadowRoot, depth + 1);
+  };
+  walk(node, 0);
+  const lines = [];
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i];
+    const last = lines[lines.length - 1];
+    if (last && run.top >= 0 && Math.abs(last.top - run.top) <= 6) last.text += ' ' + run.text;
+    else lines.push({ text: run.text, top: run.top });
+  }
+  const out = [];
+  for (let i = 0; i < lines.length; i++) out.push(lines[i].text);
+  return out;
+}
+
+/** The first channel avatar image of an element's subtree, shadow roots included, or ''. */
+function findAvatar(node) {
+  let found = '';
+  const walk = (n, depth) => {
+    if (!n || found || depth > 14) return;
+    if (n.nodeType === 1) {
+      if (n.tagName === 'IMG') {
+        const src = n.getAttribute('src') || n.src || '';
+        if (src.indexOf('yt3.') >= 0) {
+          found = src;
+          return;
+        }
+      }
+      const kids = n.children;
+      for (let i = 0; i < kids.length; i++) {
+        walk(kids[i], depth + 1);
+        if (found) return;
+      }
+      if (n.shadowRoot) walk(n.shadowRoot, depth + 1);
+      return;
+    }
+    if (!n.childNodes) return;
+    const kids = n.childNodes;
+    for (let i = 0; i < kids.length; i++) {
+      walk(kids[i], depth + 1);
+      if (found) return;
+    }
+  };
+  walk(node, 0);
+  return found;
+}
+
+/**
+ * What YouTube's own watch metadata shows for this video: title, channel name, subscriber count,
+ * view count, description and avatar. The player response can arrive after the layout was opened,
+ * and on this TV app it carries little more than the video id, so this is where most of it comes
+ * from. A value that is not on the page stays empty.
  */
 function readDomMeta() {
-  const out = { title: '', channel: '', subs: '' };
+  const out = { title: '', channel: '', subs: '', views: '', description: '', avatar: '' };
   const titleEl =
     document.querySelector(SELECTORS.TITLE_TEXT) ||
     document.querySelector(SELECTORS.TITLE_TEXT_TRAY);
-  if (titleEl) out.title = (titleEl.textContent || '').trim();
-  const owner = document.querySelector('ytlr-video-owner-renderer');
-  const text = owner ? owner.textContent || '' : '';
-  if (text) {
-    const lines = text.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      if (!out.subs && SUBSCRIBERS_RE.test(line)) out.subs = SUBSCRIBERS_RE.exec(line)[1].trim();
-      else if (!out.channel) out.channel = line;
+  if (titleEl) out.title = (titleEl.textContent || '').replace(/\s+/g, ' ').trim();
+
+  const meta = document.querySelector('ytlr-watch-metadata');
+  const region = meta || document.querySelector(OWNER_SELECTOR);
+  const lines = region ? textLines(region) : [];
+  let subsAt = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const sub = SUBSCRIBERS_RE.exec(line);
+    if (sub && subsAt < 0) {
+      out.subs = sub[1].trim();
+      subsAt = i;
+      continue;
     }
+    if (!out.views) {
+      const view = VIEWS_RE.exec(line);
+      if (view) out.views = view[1].trim();
+    }
+  }
+  if (subsAt >= 0) {
+    // The channel name sits on the subscriber line or right above it ("Name", then "1.2M
+    // subscribers", or both on one line).
+    const line = lines[subsAt];
+    const m = SUBSCRIBERS_RE.exec(line);
+    const before = m
+      ? line
+          .slice(0, m.index)
+          .replace(/[\s\u00b7\u2022|,-]+$/, '')
+          .trim()
+      : '';
+    out.channel = before || (subsAt > 0 ? lines[subsAt - 1].trim() : '');
+  }
+  if (region) out.avatar = findAvatar(region);
+
+  const descEl = document.querySelector(DESC_SELECTOR);
+  if (descEl) {
+    const desc = textLines(descEl).join('\n').trim();
+    if (desc) out.description = desc.slice(0, 2000);
   }
   return out;
 }
@@ -223,15 +331,16 @@ export function showMetadata(current, place) {
   els.title.textContent = title;
   els.chan.textContent = channel;
 
-  const views = Number(current.views);
-  setText(els.views, current.views && isFinite(views) ? grouped(views) + ' views' : '');
+  const views = countOf(current.views || dom.views);
+  setText(els.views, views > 0 ? grouped(views) + ' views' : '');
 
   const owner = readOwner();
-  setAvatar(owner.avatar, channel);
+  setAvatar(owner.avatar || dom.avatar, channel);
   setText(els.subs, owner.subs || dom.subs);
 
-  els.desc.textContent = current.description || '';
-  els.desc.style.display = current.description ? '' : 'none';
+  const desc = current.description || dom.description;
+  els.desc.textContent = desc;
+  els.desc.style.display = desc ? '' : 'none';
   els.hint.textContent = current.description ? 'Press RIGHT to read more' : '';
 
   setText(els.like, '');
@@ -241,10 +350,19 @@ export function showMetadata(current, place) {
   clearTimeout(relookTimer);
   relookTimer = setTimeout(() => {
     const late = readOwner();
-    if (late.avatar) setAvatar(late.avatar, channel);
-    if (late.subs) setText(els.subs, late.subs);
+    const again = readDomMeta();
+    if (late.avatar || again.avatar) setAvatar(late.avatar || again.avatar, channel);
+    if (late.subs || again.subs) setText(els.subs, late.subs || again.subs);
     // The player response and the watch metadata can both land after the first fill.
-    if (!els.title.textContent) els.title.textContent = readDomMeta().title;
+    if (!els.title.textContent) els.title.textContent = again.title;
+    if (!els.chan.textContent) els.chan.textContent = again.channel;
+    if (!els.views.textContent && again.views) {
+      setText(els.views, grouped(countOf(again.views)) + ' views');
+    }
+    if (els.desc.style.display === 'none' && again.description) {
+      els.desc.textContent = again.description;
+      els.desc.style.display = '';
+    }
   }, RELOOK_MS);
 }
 
