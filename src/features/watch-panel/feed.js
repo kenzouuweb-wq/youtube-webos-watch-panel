@@ -240,6 +240,23 @@ function strOf(v) {
  * creator"), and the title, view count and description YouTube sends in videoDetails, which the
  * panel shows under the player.
  */
+/**
+ * The video's details in a response, wherever the app put them: a player response of its own, or
+ * one wrapped in the page response the watch page is fetched with (`{ playerResponse: { ... } }`,
+ * sometimes one level deeper). The watch page's data comes wrapped, and a reader that only knew
+ * the unwrapped shape found nothing for the video being watched.
+ */
+function videoDetailsOf(data) {
+  if (data.videoDetails) return data.videoDetails;
+  const page = data.playerResponse;
+  if (page && typeof page === 'object') {
+    if (page.videoDetails) return page.videoDetails;
+    const inner = page.playerResponse;
+    if (inner && inner.videoDetails) return inner.videoDetails;
+  }
+  return null;
+}
+
 function notePlayer(data) {
   const d = data.videoDetails;
   if (d && typeof d.videoId === 'string') {
@@ -313,6 +330,10 @@ function tokenOfContinuation(data) {
  */
 export function captureResponse(data) {
   if (!enabled) return;
+  // The watched video's details first: they arrive in the page response as well as in a player
+  // response, and a page response matches no schema below.
+  const details = videoDetailsOf(data);
+  if (details) notePlayer({ videoDetails: details });
   const type = detectResponseType(data);
   if (type === 'PLAYER') {
     notePlayer(data);

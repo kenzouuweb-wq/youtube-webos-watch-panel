@@ -114,6 +114,8 @@ let skelEl = null;
 let countEl = null;
 let animTimer = 0;
 let goTimer = 0;
+// Checks while open that the watch page is still the page, so the layout never outlives its video.
+let guardTimer = 0;
 // Key codes whose keyup is still to be swallowed (the keydown was ours).
 const swallowUp = {};
 
@@ -347,6 +349,25 @@ function focusRow(i) {
   trackEl.style.transform = 'translateY(' + -scrollY + 'px)';
 }
 
+/**
+ * While the layout is open, checks that the watch page is still showing. The app can leave a video
+ * without a hash change (its own back key, the end of a video, a route push), and the transform
+ * would then land on whatever page came next (a browse grid, shrunk into the left column).
+ */
+function startGuard() {
+  stopGuard();
+  guardTimer = setInterval(() => {
+    if (!isWatchPage() || !playerShell()) closePanel(false, true);
+  }, 700);
+}
+
+/** Stops the guard (nothing to check while the layout is closed). */
+function stopGuard() {
+  if (!guardTimer) return;
+  clearInterval(guardTimer);
+  guardTimer = 0;
+}
+
 /** Switches the transition on for the time a layout change takes, then off again. */
 function animate() {
   const cl = document.documentElement.classList;
@@ -385,6 +406,7 @@ function openPanel(mixed) {
   open = true;
   animate();
   document.documentElement.classList.add(OPEN_CLASS);
+  startGuard();
   if (queue.length - items.length < BATCH) requestMore();
 }
 
@@ -396,6 +418,7 @@ function openPanel(mixed) {
 function closePanel(toControls, instant) {
   if (!open) return;
   open = false;
+  stopGuard();
   if (rows[index]) rows[index].classList.remove(FOCUS_CLASS);
   if (instant === true) {
     clearTimeout(animTimer);
@@ -502,6 +525,8 @@ if (!window.__ytafWatchPanelInstalled) {
   });
   // A new video (hash change) leaves the layout, so it never survives onto a video it was not opened for.
   window.addEventListener('hashchange', () => closePanel(false));
+  // A route the app pushed itself (back to the home page) fires no hashchange.
+  window.addEventListener('popstate', () => closePanel(false, true));
   document.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('keyup', onKeyUp, true);
 }

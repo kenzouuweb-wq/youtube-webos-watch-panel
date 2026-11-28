@@ -8,6 +8,7 @@
 // avatar and subscriber count from YouTube's own metadata in the page. A value
 // that is not known is left out of the block; nothing here is made up.
 import { getCachedVotes, fetchVotes, setCachedVotes } from '../return-dislike/api.js';
+import { SELECTORS } from '../../core/selectors.js';
 import { createLogger } from '../../core/log.js';
 
 const log = createLogger('WatchMeta');
@@ -125,6 +126,30 @@ function setAvatar(url, channel) {
   img.style.display = '';
 }
 
+/**
+ * The title, channel name and subscriber count of YouTube's own watch metadata, when it is on the
+ * page: the player response can arrive after the layout was opened, and this fills the gap.
+ */
+function readDomMeta() {
+  const out = { title: '', channel: '', subs: '' };
+  const titleEl =
+    document.querySelector(SELECTORS.TITLE_TEXT) ||
+    document.querySelector(SELECTORS.TITLE_TEXT_TRAY);
+  if (titleEl) out.title = (titleEl.textContent || '').trim();
+  const owner = document.querySelector('ytlr-video-owner-renderer');
+  const text = owner ? owner.textContent || '' : '';
+  if (text) {
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      if (!out.subs && SUBSCRIBERS_RE.test(line)) out.subs = SUBSCRIBERS_RE.exec(line)[1].trim();
+      else if (!out.channel) out.channel = line;
+    }
+  }
+  return out;
+}
+
 /** The avatar URL and subscriber text of YouTube's own metadata for this video, when present. */
 function readOwner() {
   const out = { avatar: '', subs: '' };
@@ -183,24 +208,27 @@ function loadVotes(id) {
  */
 export function showMetadata(current, place) {
   mount();
-  const hasTitle = !!current.title;
+  const dom = readDomMeta();
+  const title = current.title || dom.title;
+  const channel = current.channel || dom.channel;
+  const hasInfo = !!(title || channel);
   root.classList.remove(HIDDEN_CLASS);
-  if (!hasTitle) root.classList.add(HIDDEN_CLASS);
+  if (!hasInfo) root.classList.add(HIDDEN_CLASS);
   root.style.left = place.left + 'px';
   root.style.top = place.top + 'px';
   root.style.width = place.width + 'px';
 
   descOpen = false;
   els.desc.classList.remove(DESC_OPEN_CLASS);
-  els.title.textContent = current.title || '';
-  els.chan.textContent = current.channel || '';
+  els.title.textContent = title;
+  els.chan.textContent = channel;
 
   const views = Number(current.views);
   setText(els.views, current.views && isFinite(views) ? grouped(views) + ' views' : '');
 
   const owner = readOwner();
-  setAvatar(owner.avatar, current.channel);
-  setText(els.subs, owner.subs);
+  setAvatar(owner.avatar, channel);
+  setText(els.subs, owner.subs || dom.subs);
 
   els.desc.textContent = current.description || '';
   els.desc.style.display = current.description ? '' : 'none';
@@ -213,8 +241,10 @@ export function showMetadata(current, place) {
   clearTimeout(relookTimer);
   relookTimer = setTimeout(() => {
     const late = readOwner();
-    if (late.avatar) setAvatar(late.avatar, current.channel);
+    if (late.avatar) setAvatar(late.avatar, channel);
     if (late.subs) setText(els.subs, late.subs);
+    // The player response and the watch metadata can both land after the first fill.
+    if (!els.title.textContent) els.title.textContent = readDomMeta().title;
   }, RELOOK_MS);
 }
 
