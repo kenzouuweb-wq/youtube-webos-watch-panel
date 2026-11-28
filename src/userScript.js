@@ -38,8 +38,6 @@ import './features/screensaver-fix/index.js';
 import './features/comments-fix.js';
 import './features/watch/index.js';
 import './features/watch-panel/index.js';
-// TEMPORARY: reports what YouTube's own watch-page panel is (features/watch-panel/native-probe.js).
-import './features/watch-panel/native-probe.js';
 import './features/lang-settings-fix.ts';
 // Installs itself once its setting is on; the legacy build has a stand-in.
 import './features/playback-speed/index.js';

@@ -12,6 +12,8 @@
 //              video its focus back: the layout closes and an UP press is sent
 //              so YouTube shows its own controls
 //   RIGHT      shows more or fewer lines of the video's description
+// The video's info under it (title, channel, avatar, subscriber and view counts, likes and
+// dislikes, description) is metadata.js, laid out like the desktop site.
 //   OK         plays the focused video (the layout closes first)
 //   BACK       closes the panel and keeps the video playing; the next BACK is
 //              YouTube's own
@@ -23,6 +25,7 @@ import { REMOTE_KEYS, SYNTHETIC_KEY_FLAG, sendKey } from '../../core/remote.js';
 import { isOptionsPanelVisible } from '../../ui/panel/panel.js';
 import { createLogger } from '../../core/log.js';
 import { fetchMore, getFeedSources, mixFeed, rememberShown, setWatching } from './feed.js';
+import { showMetadata, toggleMetadataDescription } from './metadata.js';
 import { ResolveCommandRegistry } from '../../hooks/resolve-command.ts';
 
 const log = createLogger('WatchPanel');
@@ -45,12 +48,14 @@ const KEY_UP = 38;
 const KEY_RIGHT = 39;
 const KEY_DOWN = 40;
 
-// The video takes 60% of the screen width on the left (with a 2vw margin: 64% in all); the panel the
-// right 34%. Sizes are vw/vh so the layout follows the screen, inside the overscan margin. The list
-// is moved with a transform on an inner track (not scrollTop), so it moves the same on every webOS.
+// The video takes 62% of the screen width on the left (with a 2vw margin); the panel the right 34%.
+// Its place is measured when the layout opens (layoutGeometry) and handed to the transform in
+// --ytaf-wp-tx/--ytaf-wp-ty/--ytaf-wp-scale: the picture itself, letterboxing included, lands on the
+// left and takes that width, and the info block under it starts where the picture ends. The list is
+// moved with a transform on an inner track (not scrollTop), so it moves the same on every webOS.
 const CSS = `
 html.${ANIM_CLASS} #${SELECTORS.PLAYER_CONTAINER} { transition: transform ${ANIM_MS}ms ease-out; }
-html.${OPEN_CLASS} #${SELECTORS.PLAYER_CONTAINER} { transform-origin: 0 0; transform: translate(2vw, 5vh) scale(0.6); }
+html.${OPEN_CLASS} #${SELECTORS.PLAYER_CONTAINER} { transform-origin: 0 0; transform: translate(var(--ytaf-wp-tx, 2vw), var(--ytaf-wp-ty, 5vh)) scale(var(--ytaf-wp-scale, 0.62)); }
 #ytaf-wp { position: fixed; top: 4vh; right: 2vw; bottom: 4vh; width: 34vw; display: none; flex-direction: column; z-index: 1198; color: #fff; }
 html.${OPEN_CLASS} #ytaf-wp { display: flex; }
 #ytaf-wp .ytaf-wp-head { display: flex; justify-content: space-between; align-items: baseline; flex: none; margin: 0 0.8vw 1vh; font-size: 1.7vw; font-weight: bold; }
@@ -70,15 +75,24 @@ html.${OPEN_CLASS} #ytaf-wp { display: flex; }
 #ytaf-wp .ytaf-wp-skel i { flex: none; display: block; width: 16vw; height: 9vw; border-radius: 0.5vw; background: rgba(255, 255, 255, 0.12); }
 #ytaf-wp .ytaf-wp-skel div { flex: 1; margin-left: 0.9vw; }
 #ytaf-wp .ytaf-wp-skel b { display: block; height: 1.2vw; margin-bottom: 0.9vw; border-radius: 0.3vw; background: rgba(255, 255, 255, 0.12); }
-#ytaf-wd { position: fixed; left: 2vw; top: 66vh; width: 60vw; bottom: 4vh; display: none; z-index: 1198; color: #fff; overflow: hidden; }
+/* The video's info under the shrunk player: the desktop site's order, title, channel row, counts,
+   then the description. Laid out with margins rather than flex gap (Chrome 79 and older). */
+#ytaf-wd { position: fixed; left: 2vw; top: 42vh; width: 62vw; display: none; z-index: 1198; color: #fff; overflow: hidden; }
 html.${OPEN_CLASS} #ytaf-wd { display: block; }
 #ytaf-wd.ytaf-wd-off { display: none !important; }
-#ytaf-wd .ytaf-wd-title { font-size: 1.9vw; font-weight: bold; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-#ytaf-wd .ytaf-wd-chan { margin-top: 0.8vh; font-size: 1.4vw; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#ytaf-wd .ytaf-wd-views { margin-top: 0.3vh; font-size: 1.15vw; opacity: 0.7; }
-#ytaf-wd .ytaf-wd-desc { margin-top: 1.2vh; padding: 0.7vw 1vw; border-radius: 0.8vw; background: rgba(255, 255, 255, 0.1); font-size: 1.1vw; line-height: 1.4; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+#ytaf-wd .ytaf-wd-title { font-size: 1.7vw; font-weight: bold; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+#ytaf-wd .ytaf-wd-chrow { display: flex; align-items: center; margin-top: 1.1vh; }
+#ytaf-wd .ytaf-wd-avatar { flex: none; display: flex; align-items: center; justify-content: center; width: 3.6vw; height: 3.6vw; border-radius: 50%; overflow: hidden; background: #3a3a3a; }
+#ytaf-wd .ytaf-wd-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+#ytaf-wd .ytaf-wd-initial { font-size: 1.5vw; font-weight: bold; }
+#ytaf-wd .ytaf-wd-chcol { min-width: 0; margin-left: 0.9vw; }
+#ytaf-wd .ytaf-wd-chan { font-size: 1.3vw; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#ytaf-wd .ytaf-wd-subs { margin-top: 0.15vh; font-size: 1.05vw; opacity: 0.65; }
+#ytaf-wd .ytaf-wd-stats { display: flex; margin-top: 1vh; }
+#ytaf-wd .ytaf-wd-chip { flex: none; margin-right: 0.7vw; padding: 0.5vh 0.9vw; border-radius: 999px; background: rgba(255, 255, 255, 0.15); font-size: 1.1vw; white-space: nowrap; }
+#ytaf-wd .ytaf-wd-desc { margin-top: 1.1vh; padding: 0.7vw 1vw; border-radius: 0.8vw; background: rgba(255, 255, 255, 0.1); font-size: 1.05vw; line-height: 1.4; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 #ytaf-wd .ytaf-wd-desc.ytaf-wd-open { -webkit-line-clamp: 6; }
-#ytaf-wd .ytaf-wd-hint { margin-top: 0.5vh; font-size: 1vw; opacity: 0.55; }
+#ytaf-wd .ytaf-wd-hint { margin-top: 0.4vh; font-size: 0.95vw; opacity: 0.55; }
 `;
 
 let open = false;
@@ -91,10 +105,6 @@ let scrollY = 0;
 let panelEl = null;
 let listEl = null;
 let trackEl = null;
-let detailsEl = null;
-let descEl = null;
-let hintEl = null;
-let descOpen = false;
 // Videos known to the queue (no duplicates), and the state of the fetch for more.
 let queueIds = {};
 let loadingMore = false;
@@ -173,46 +183,63 @@ function ensureDom() {
   panelEl.appendChild(head);
   panelEl.appendChild(listEl);
   document.body.appendChild(panelEl);
-
-  // The details under the player: one element in <body> too.
-  detailsEl = document.createElement('div');
-  detailsEl.id = 'ytaf-wd';
-  const names = ['title', 'chan', 'views', 'desc', 'hint'];
-  const els = {};
-  for (let i = 0; i < names.length; i++) {
-    els[names[i]] = document.createElement('div');
-    els[names[i]].className = 'ytaf-wd-' + names[i];
-    detailsEl.appendChild(els[names[i]]);
-  }
-  descEl = els.desc;
-  hintEl = els.hint;
-  document.body.appendChild(detailsEl);
 }
 
 /**
- * Fills the details under the player from the video's own player response (title, channel, view
- * count, description). With no title (no player response seen) the block stays hidden.
+ * Where the video goes, and where the info block under it starts, measured from what the page
+ * really shows: the video's own picture (its element's rect, or its videoWidth/videoHeight inside a
+ * letterboxed element) fixes the scale and the translate, so the picture lands at 2vw/5vh with 62%
+ * of the screen's width and the info block begins right under it. The container is transformed,
+ * never resized, so the player keeps its size and its playback.
  */
-function fillDetails(cur) {
-  descOpen = false;
-  descEl.classList.remove('ytaf-wd-open');
-  detailsEl.classList.toggle('ytaf-wd-off', !cur.title);
-  const kids = detailsEl.children;
-  kids[0].textContent = cur.title;
-  kids[1].textContent = cur.channel;
-  const n = Number(cur.views);
-  kids[2].textContent = cur.views && isFinite(n) ? n.toLocaleString() + ' views' : '';
-  descEl.textContent = cur.description;
-  descEl.style.display = cur.description ? '' : 'none';
-  hintEl.textContent = cur.description ? 'Press RIGHT to read more' : '';
+function layoutGeometry() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const left = Math.round(w * 0.02);
+  const top = Math.round(h * 0.05);
+  const width = Math.round(w * 0.62);
+  const geo = {
+    left: left,
+    top: top,
+    width: width,
+    scale: 0.62,
+    tx: left,
+    ty: top,
+    videoHeight: Math.round(width * 0.5625)
+  };
+  const container = document.getElementById(SELECTORS.PLAYER_CONTAINER);
+  if (!container) return geo;
+  const cr = container.getBoundingClientRect();
+  if (!cr.width || !cr.height) return geo;
+  // The picture inside the element: an element that is not its shape letterboxes it.
+  let picW = cr.width;
+  let picH = cr.height;
+  let picX = cr.left;
+  let picY = cr.top;
+  const video = container.querySelector('video');
+  if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+    const er = video.getBoundingClientRect();
+    if (er.width && er.height) {
+      const fit = Math.min(er.width / video.videoWidth, er.height / video.videoHeight);
+      picW = video.videoWidth * fit;
+      picH = video.videoHeight * fit;
+      picX = er.left + (er.width - picW) / 2;
+      picY = er.top + (er.height - picH) / 2;
+    }
+  }
+  geo.scale = width / picW;
+  geo.tx = Math.round(left - cr.left - (picX - cr.left) * geo.scale);
+  geo.ty = Math.round(top - cr.top - (picY - cr.top) * geo.scale);
+  geo.videoHeight = Math.round(picH * geo.scale);
+  return geo;
 }
 
-/** RIGHT in the panel: shows more lines of the description, or fewer. */
-function toggleDescription() {
-  if (!descEl || !descEl.textContent) return;
-  descOpen = !descOpen;
-  descEl.classList.toggle('ytaf-wd-open', descOpen);
-  hintEl.textContent = descOpen ? 'Press RIGHT to collapse' : 'Press RIGHT to read more';
+/** Hands the measured place to the transform (the CSS reads these three). */
+function applyLayout(geo) {
+  const st = document.documentElement.style;
+  st.setProperty('--ytaf-wp-tx', geo.tx + 'px');
+  st.setProperty('--ytaf-wp-ty', geo.ty + 'px');
+  st.setProperty('--ytaf-wp-scale', String(geo.scale));
 }
 
 /** One row of the list for a feed item. */
@@ -344,7 +371,13 @@ function openPanel(mixed) {
   index = 0;
   renderMore();
   rows[0].classList.add(FOCUS_CLASS);
-  fillDetails(getFeedSources().current);
+  const geo = layoutGeometry();
+  applyLayout(geo);
+  showMetadata(getFeedSources().current, {
+    left: geo.left,
+    top: geo.top + geo.videoHeight + Math.round(window.innerHeight * 0.025),
+    width: geo.width
+  });
   const s = mixed.stats;
   updateCount();
   window.__ytafWatchPanelStats = s;
@@ -442,7 +475,7 @@ function onKeyDown(evt) {
   } else if (code === KEY_ENTER) {
     playItem(items[index]);
   } else if (code === KEY_RIGHT) {
-    toggleDescription();
+    toggleMetadataDescription();
   } else {
     // BACK (and Escape on a simulator): the panel only; the video plays on.
     closePanel(false);
