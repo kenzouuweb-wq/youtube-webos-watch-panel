@@ -153,4 +153,13 @@ export class ResolveCommandRegistry {
   setHook(command: string, fn: ResolveCommandHook) {
     this.#hooks.push({ key: command, fn });
   }
+
+  /**
+   * Runs a command YouTube itself supplied (a tile's onSelectCommand, kept by the watch panel in
+   * features/watch-panel/feed.js) the way the app runs its own: through the hooks above, then the
+   * original resolveCommand. The answer is whatever the app returns for it.
+   */
+  resolve(command: ResolveCommandPayload, extra?: unknown): unknown {
+    return this.resolveCommand(command, extra);
+  }
 }

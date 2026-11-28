@@ -125,8 +125,11 @@ function durationOf(tile) {
 }
 
 /**
- * A feed item { id, title, channel, meta, duration, thumb } from a tileRenderer, or null when it
- * is not a plain video (playlist, channel, Short, live) or lacks an id or a title.
+ * A feed item { id, title, channel, meta, duration, thumb, command } from a tileRenderer, or null
+ * when it is not a plain video (playlist, channel, Short, live) or lacks an id or a title.
+ * `command` is the tile's own onSelectCommand, kept as YouTube sent it so the panel can play the
+ * video through the app's own resolver (features/watch-panel/index.js) instead of a hash route;
+ * null for a tile that carries none.
  */
 export function itemFromTile(tile) {
   if (!tile || typeof tile !== 'object') return null;
@@ -141,13 +144,15 @@ export function itemFromTile(tile) {
   const title = textOf(meta && meta.title);
   if (!title) return null;
   const lines = (meta && meta.lines) || [];
+  const command = tile.onSelectCommand;
   return {
     id: id,
     title: title,
     channel: lineText(lines[0]),
     meta: lineText(lines[1]),
     duration: durationOf(tile),
-    thumb: pickThumb(tile, id)
+    thumb: pickThumb(tile, id),
+    command: command && typeof command === 'object' ? command : null
   };
 }
 

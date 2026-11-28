@@ -23,6 +23,7 @@ import { REMOTE_KEYS, SYNTHETIC_KEY_FLAG, sendKey } from '../../core/remote.js';
 import { isOptionsPanelVisible } from '../../ui/panel/panel.js';
 import { createLogger } from '../../core/log.js';
 import { fetchMore, getFeedSources, mixFeed, rememberShown, setWatching } from './feed.js';
+import { ResolveCommandRegistry } from '../../hooks/resolve-command.ts';
 
 const log = createLogger('WatchPanel');
 
@@ -105,6 +106,16 @@ let animTimer = 0;
 let goTimer = 0;
 // Key codes whose keyup is still to be swallowed (the keydown was ours).
 const swallowUp = {};
+
+// YouTube's own command resolver (hooks/resolve-command.ts), once it has found the app's
+// resolveCommand. Null until then: the app creates it a moment after it starts.
+let commandResolver = null;
+ResolveCommandRegistry.getInstance()
+  .then((registry) => {
+    commandResolver = registry;
+    log.info('Command resolver ready');
+  })
+  .catch((e) => log.warn('Command resolver unavailable:', e));
 
 /** The id of the video the page is on, from the URL, or ''. */
 function currentVideoId() {
@@ -368,12 +379,25 @@ function closePanel(toControls, instant) {
 }
 
 /**
- * Plays a feed item through the same hash route YouTube's own tiles use. There is no page-load
- * fallback: a reload sends the app back through the account picker, so if YouTube ever ignores
- * the route the current video simply keeps playing.
+ * Plays a feed item with the command YouTube put on its own tile (feed.js keeps it), through the
+ * app's own resolveCommand: the app swaps the video inside the running session, so the player, its
+ * account and its playback stay as they are — the way a press on one of YouTube's own tiles works.
+ * The hash route is a deep link, which sends this app back through the account picker, so it is
+ * only the fallback: an item with no command, or a resolver that never became available.
  */
 function playItem(item) {
+  if (!item) return;
   closePanel(false, true);
+  const command = item.command;
+  if (command && commandResolver) {
+    try {
+      commandResolver.resolve(command);
+      return;
+    } catch (e) {
+      log.warn('The tile command failed, using the hash route:', e);
+    }
+  }
+  log.info('No tile command for', item.id, '- using the hash route');
   window.location.hash = '#/watch?v=' + item.id;
   clearTimeout(goTimer);
   goTimer = setTimeout(() => {
