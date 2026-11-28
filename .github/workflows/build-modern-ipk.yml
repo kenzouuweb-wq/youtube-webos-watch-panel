@@ -1,0 +1,71 @@
+name: Build webOS 22+ IPK (watch panel)
+
+# Run it by hand: Actions tab -> "Build webOS 22+ IPK (watch panel)" -> Run workflow
+# (pick the branch that holds the watch panel). It builds the webOS 22+ package
+# (the build for webOS 25), publishes it as a release, and adds a repo.json to
+# the release so Homebrew Channel can install it:
+#   https://github.com/<you>/<repo>/releases/latest/download/repo.json
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build:modern
+      # The repo carries an old .ipk in dist/; packaging must not pick it up or ship it inside the new one.
+      - run: rm -f dist/*.ipk dist/repo.json
+      - run: npm run package
+
+      - name: Write repo.json for Homebrew Channel
+        env:
+          REPO: ${{ github.repository }}
+          TAG: watch-panel-${{ github.run_number }}
+        run: |
+          node - <<'JS'
+          const fs = require('fs');
+          const crypto = require('crypto');
+          const ipk = fs.readdirSync('dist').filter((f) => f.endsWith('.ipk'))[0];
+          if (!ipk) throw new Error('no .ipk in dist/');
+          const info = JSON.parse(fs.readFileSync('assets/appinfo.json', 'utf8'));
+          const sha256 = crypto.createHash('sha256').update(fs.readFileSync('dist/' + ipk)).digest('hex');
+          const { REPO, TAG } = process.env;
+          const manifest = {
+            id: info.id,
+            version: info.version,
+            type: info.type,
+            title: 'YouTube AdFree (watch panel)',
+            appDescription: 'YouTube AdFree with the right-side recommendations panel.',
+            iconUri: `https://raw.githubusercontent.com/${REPO}/${process.env.GITHUB_REF_NAME}/assets/icon.png`,
+            sourceUrl: `https://github.com/${REPO}`,
+            rootRequired: false,
+            ipkUrl: `https://github.com/${REPO}/releases/download/${TAG}/${encodeURIComponent(ipk)}`,
+            ipkHash: { sha256 }
+          };
+          const repo = {
+            paging: { page: 1, count: 1, maxPage: 1, itemsTotal: 1 },
+            packages: [{ id: manifest.id, title: manifest.title, description: manifest.appDescription, iconUri: manifest.iconUri, manifest }]
+          };
+          fs.writeFileSync('dist/repo.json', JSON.stringify(repo, null, 2));
+          console.log(JSON.stringify(repo, null, 2));
+          JS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "watch-panel-${{ github.run_number }}" dist/*.ipk dist/repo.json \
+            --latest \
+            --title "Watch panel build ${{ github.run_number }}" \
+            --notes "Unofficial test build with the right-side recommendations panel."
