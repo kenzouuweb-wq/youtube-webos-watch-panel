@@ -1,7 +1,6 @@
 // The recommendation feed behind the watch-page panel (features/watch-panel).
 //
-// No requests of its own: it reads the tiles YouTube's own responses already
-// carry, as they pass through the parse hook (adblock/parse-hook.js calls
+// It reads the tiles YouTube's own responses already carry, as they pass through the parse hook (adblock/parse-hook.js calls
 // captureResponse after the filters, so removed ads and Shorts never get in):
 //
 //   - "personal" pool: the tiles of the account's home feed and its
@@ -10,13 +9,19 @@
 //   - "related" pool: the tiles of the watch-next response of the video being
 //     watched (related videos, same creator, YouTube's usual picks).
 //
-// mixFeed then interleaves them about 70/30. Nothing here touches the DOM.
+// mixFeed then interleaves them about 70/30.
+//
+// More videos (fetchMore): the app's own browse request is remembered (url, headers, client
+// context) and the home feed's continuation token is kept from its responses; fetchMore replays
+// that request with the token, the way the app does when you scroll its home feed. The answer goes
+// through the parse hook like any other, so the ad and Shorts filters apply, and its tiles land in
+// the personal pool. Nothing here touches the DOM.
 import { detectResponseType, getByPath, SCHEMA_REGISTRY, forEachItemList } from '../../core/innertube.js';
 
 const VIDEO_TILE = 'TILE_CONTENT_TYPE_VIDEO';
 const VIDEO_ID_RE = /^[\w-]{11}$/;
 
-export const MAX_PERSONAL = 150;
+export const MAX_PERSONAL = 300;
 export const MAX_RELATED = 80;
 export const FEED_SIZE = 24;
 // Out of every ten slots, these three hold the original (related) picks: 30%.
@@ -42,7 +47,14 @@ let personal = [];
 let personalIds = {};
 let related = [];
 let relatedIds = {};
-let current = { id: '', channel: '' };
+let current = { id: '', channel: '', title: '', views: '', description: '' };
+// The home feed's continuation token ('' when there is none), the app's last browse request, and
+// whether a fetchMore answer is being parsed (its tiles are then the personal pool's, not related).
+let homeToken = '';
+let template = null;
+let fetchingOwn = false;
+let fetchBusy = false;
+let personalAdds = 0;
 // Video ids shown in the last panels, so the next mix prefers fresh ones.
 let recent = {};
 let recentOrder = [];
@@ -198,6 +210,7 @@ function walkTiles(root, fn) {
 function addPersonal(item) {
   if (personalIds[item.id] === true) return;
   personalIds[item.id] = true;
+  personalAdds++;
   personal.push(item);
   if (personal.length > MAX_PERSONAL) {
     const gone = personal.shift();
@@ -212,12 +225,80 @@ function addRelated(item) {
   related.push(item);
 }
 
-/** The author of the video a player response is for: remembered for "not the current creator". */
+/** A string field of a response, '' when it is missing or not a string. */
+function strOf(v) {
+  return typeof v === 'string' ? v : '';
+}
+
+/**
+ * The video a player response is for: its id and author (remembered for "not the current
+ * creator"), and the title, view count and description YouTube sends in videoDetails, which the
+ * panel shows under the player.
+ */
 function notePlayer(data) {
   const d = data.videoDetails;
   if (d && typeof d.videoId === 'string') {
-    current = { id: d.videoId, channel: typeof d.author === 'string' ? d.author : '' };
+    // A second response for the same video that lacks a field keeps what the first one gave.
+    const same = current.id === d.videoId ? current : {};
+    current = {
+      id: d.videoId,
+      channel: strOf(d.author) || same.channel || '',
+      title: strOf(d.title) || same.title || '',
+      views: strOf(d.viewCount) || same.views || '',
+      description: strOf(d.shortDescription).slice(0, 2000) || same.description || ''
+    };
   }
+}
+
+/** The continuation token in a `continuations` array ('' when there is none). */
+function tokenOfList(list) {
+  if (!Array.isArray(list)) return '';
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    const next = c && c.nextContinuationData && c.nextContinuationData.continuation;
+    if (typeof next === 'string') return next;
+    const cmd =
+      c &&
+      c.continuationItemRenderer &&
+      c.continuationItemRenderer.continuationEndpoint &&
+      c.continuationItemRenderer.continuationEndpoint.continuationCommand;
+    if (cmd && typeof cmd.token === 'string') return cmd.token;
+  }
+  return '';
+}
+
+/** The token that continues the home feed, from a home response. */
+function tokenOfHome(data) {
+  const list = getByPath(data, [
+    'contents',
+    'tvBrowseRenderer',
+    'content',
+    'tvSurfaceContentRenderer',
+    'content',
+    'sectionListRenderer'
+  ]);
+  return tokenOfList(list && list.continuations);
+}
+
+/** The token that continues the feed, from a continuation response. */
+function tokenOfContinuation(data) {
+  const cc = data.continuationContents;
+  if (!cc || typeof cc !== 'object') return '';
+  const kinds = [
+    'sectionListContinuation',
+    'gridContinuation',
+    'horizontalListContinuation',
+    'tvSurfaceContentContinuation'
+  ];
+  for (let i = 0; i < kinds.length; i++) {
+    const k = cc[kinds[i]];
+    if (!k) continue;
+    const t =
+      tokenOfList(k.continuations) ||
+      tokenOfList(k.content && k.content.sectionListRenderer && k.content.sectionListRenderer.continuations);
+    if (t) return t;
+  }
+  return '';
 }
 
 /**
@@ -232,6 +313,7 @@ export function captureResponse(data) {
     notePlayer(data);
   } else if (type === 'HOME_BROWSE') {
     eachTileInSections(getByPath(data, SCHEMA_REGISTRY.paths.HOME_BROWSE.mainContent), addPersonal);
+    homeToken = tokenOfHome(data);
   } else if (type === 'NEXT') {
     const fresh = [];
     walkTiles(data.contents.singleColumnWatchNextResults, (item) => fresh.push(item));
@@ -242,11 +324,13 @@ export function captureResponse(data) {
     }
   } else if (type === 'CONTINUATION') {
     const p = SCHEMA_REGISTRY.paths.CONTINUATION;
-    const sink = watching ? addRelated : addPersonal;
+    const toRelated = watching && !fetchingOwn;
+    const sink = toRelated ? addRelated : addPersonal;
     eachTileInSections(getByPath(data, p.sectionPath), sink);
     eachTileInSections(getByPath(data, p.tvSurfacePath), sink);
     eachTileIn(getByPath(data, p.gridPath), sink);
     eachTileIn(getByPath(data, p.horizontalPath), sink);
+    if (!toRelated) homeToken = tokenOfContinuation(data);
   }
 }
 
@@ -352,4 +436,104 @@ export function mixFeed(sources, options) {
   stats.total = items.length;
   stats.personalShare = items.length ? Math.round((stats.personal / items.length) * 100) : 0;
   return { items: items, stats: stats };
+}
+
+/** Header names the replay must not copy (the browser sets them). */
+const SKIP_HEADERS = { 'content-length': true, host: true };
+
+/** A plain object of a request's headers (a Headers object, a pair list or an object). */
+function headersToObject(h) {
+  const out = {};
+  if (!h) return out;
+  if (Array.isArray(h)) {
+    for (let i = 0; i < h.length; i++) if (h[i] && h[i].length === 2) out[h[i][0]] = h[i][1];
+  } else if (typeof h.forEach === 'function') {
+    h.forEach((value, key) => {
+      out[key] = value;
+    });
+  } else {
+    for (const key in h) out[key] = h[key];
+  }
+  for (const name in SKIP_HEADERS) {
+    for (const key in out) if (key.toLowerCase() === name) delete out[key];
+  }
+  return out;
+}
+
+/** Remembers a browse request of the app (its url, headers and client context). */
+function noteRequest(resource, init) {
+  const url = typeof resource === 'string' ? resource : resource && resource.url;
+  if (typeof url !== 'string' || url.indexOf('/youtubei/v1/browse') < 0) return;
+  const body = init && typeof init.body === 'string' ? init.body : '';
+  if (!body) return; // a Request object with a stream body cannot be read here
+  const context = JSON.parse(body).context;
+  if (!context || typeof context !== 'object') return;
+  template = {
+    url: new URL(url, window.location.href).href,
+    headers: headersToObject((init && init.headers) || (resource && resource.headers)),
+    context: context
+  };
+}
+
+/** Wraps window.fetch once, to see the app's browse requests; every request goes on unchanged. */
+function installRequestCapture() {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  if (window.__ytafFeedCapture === true) return;
+  window.__ytafFeedCapture = true;
+  const orig = window.fetch;
+  window.fetch = function (resource, init) {
+    try {
+      noteRequest(resource, init);
+    } catch (e) {
+      // a request that cannot be read is simply not remembered
+    }
+    return orig.apply(window, arguments);
+  };
+}
+installRequestCapture();
+
+/**
+ * Asks YouTube for the next page of the home feed, the way the app does when you scroll it.
+ * Resolves { added, reason }: reason is 'ok', or why nothing came ('busy', 'no-request' when the
+ * app has not made a browse request yet, 'no-token' when the feed has no next page, 'http NNN',
+ * 'error'). Never rejects.
+ */
+export function fetchMore() {
+  if (fetchBusy) return Promise.resolve({ added: 0, reason: 'busy' });
+  if (!template) return Promise.resolve({ added: 0, reason: 'no-request' });
+  if (!homeToken) return Promise.resolve({ added: 0, reason: 'no-token' });
+  fetchBusy = true;
+  const token = homeToken;
+  const start = personalAdds;
+  let status = 'ok';
+  return window
+    .fetch(template.url, {
+      method: 'POST',
+      headers: template.headers,
+      body: JSON.stringify({ context: template.context, continuation: token })
+    })
+    .then((res) => {
+      if (!res.ok) {
+        status = 'http ' + res.status;
+        return null;
+      }
+      return res.text();
+    })
+    .then((text) => {
+      if (text === null) return;
+      // The parse hook (adblock/parse-hook.js) filters this answer and calls captureResponse.
+      fetchingOwn = true;
+      try {
+        JSON.parse(text);
+      } finally {
+        fetchingOwn = false;
+      }
+    })
+    .catch(() => {
+      status = 'error';
+    })
+    .then(() => {
+      fetchBusy = false;
+      return { added: personalAdds - start, reason: status };
+    });
 }
