@@ -25,13 +25,6 @@ import { REMOTE_KEYS, SYNTHETIC_KEY_FLAG, sendKey } from '../../core/remote.js';
 import { isOptionsPanelVisible } from '../../ui/panel/panel.js';
 import { createLogger } from '../../core/log.js';
 import { fetchMore, getFeedSources, mixFeed, rememberShown, setWatching } from './feed.js';
-import {
-  showMetadata,
-  toggleMetadataDescription,
-  metaActions,
-  metaFocusAction,
-  metaPressAction
-} from './metadata.js';
 import { ResolveCommandRegistry } from '../../hooks/resolve-command.ts';
 
 const log = createLogger('WatchPanel');
@@ -51,8 +44,9 @@ const KEYS = { 13: true, 27: true, 37: true, 38: true, 39: true, 40: true, 461: 
 const KEY_ENTER = 13;
 const KEY_LEFT = 37;
 const KEY_UP = 38;
-const KEY_RIGHT = 39;
 const KEY_DOWN = 40;
+// How long YouTube's own controls keep the remote after UP at the top of the list.
+const HANDOFF_MS = 6000;
 
 // The video takes 62% of the screen width on the left (with a 2vw margin); the panel the right 34%.
 // Its place is measured when the layout opens (layoutGeometry) and handed to the transform in
@@ -127,8 +121,9 @@ let animTimer = 0;
 let goTimer = 0;
 // Checks while open that the watch page is still the page, so the layout never outlives its video.
 let guardTimer = 0;
-// -1 while the list has the remote, otherwise the button of the info block that has it.
-let metaFocus = -1;
+// True while the remote belongs to YouTube's own controls under the video, so their row can be used.
+let handoff = false;
+let handoffTimer = 0;
 // Key codes whose keyup is still to be swallowed (the keydown was ours).
 const swallowUp = {};
 
@@ -381,18 +376,6 @@ function stopGuard() {
   guardTimer = 0;
 }
 
-/**
- * Hands the remote to the info block's buttons (the row under the title) from the first list entry,
- * so like, dislike, Description and Subscribe can be pressed with the OK key.
- */
-function enterMetaRow() {
-  if (!metaActions().length) return false;
-  metaFocus = 0;
-  metaFocusAction(0);
-  if (rows[index]) rows[index].classList.remove(FOCUS_CLASS);
-  return true;
-}
-
 /** Switches the transition on for the time a layout change takes, then off again. */
 function animate() {
   const cl = document.documentElement.classList;
@@ -419,16 +402,15 @@ function openPanel(mixed) {
   rows[0].classList.add(FOCUS_CLASS);
   const geo = layoutGeometry();
   applyLayout(geo);
-  showMetadata(getFeedSources().current, {
-    left: geo.left,
-    top: geo.top + geo.videoHeight + Math.round(window.innerHeight * 0.025),
-    width: geo.width
-  });
+  // The info under the video is YouTube's own row (title, channel, Description, Subscribe and the
+  // thumbs), so this layout only shrinks the video and adds the list; handing DOWN to the app makes
+  // its controls and metadata appear inside the shrunken video.
+  sendKey(REMOTE_KEYS.DOWN);
   const s = mixed.stats;
   updateCount();
   window.__ytafWatchPanelStats = s;
   log.info('Panel open:', JSON.stringify(s));
-  metaFocus = -1;
+  handoff = false;
   open = true;
   animate();
   document.documentElement.classList.add(OPEN_CLASS);
@@ -445,8 +427,8 @@ function closePanel(toControls, instant) {
   if (!open) return;
   open = false;
   stopGuard();
-  if (metaFocus >= 0) metaFocusAction(-1);
-  metaFocus = -1;
+  handoff = false;
+  clearTimeout(handoffTimer);
   if (rows[index]) rows[index].classList.remove(FOCUS_CLASS);
   if (instant === true) {
     clearTimeout(animTimer);
@@ -515,38 +497,35 @@ function onKeyDown(evt) {
     openPanel(mixed);
     return;
   }
-  consume(evt);
-  if (metaFocus >= 0) {
-    const count = metaActions().length;
-    if (code === KEY_LEFT || code === KEY_RIGHT) {
-      if (count) {
-        metaFocus = (metaFocus + (code === KEY_RIGHT ? 1 : count - 1)) % count;
-        metaFocusAction(metaFocus);
-      }
-      return;
-    }
-    if (code === KEY_ENTER) {
-      metaPressAction(metaFocus);
-      return;
-    }
-    if (code === KEY_DOWN) {
-      metaFocusAction(-1);
-      metaFocus = -1;
-      if (rows[index]) rows[index].classList.add(FOCUS_CLASS);
-      return;
-    }
+  // While YouTube's controls have the remote, every key goes to them unchanged; the keyboard going
+  // quiet for a moment gives the remote back to the list.
+  if (handoff) {
+    clearTimeout(handoffTimer);
+    handoffTimer = setTimeout(() => {
+      handoff = false;
+    }, HANDOFF_MS);
+    return;
   }
+  // UP at the top of the list is handed to YouTube untouched: its controls appear and take the
+  // remote, so its own title, channel, thumbs, Description and Subscribe can be used there.
+  if (code === KEY_UP && index === 0) {
+    handoff = true;
+    clearTimeout(handoffTimer);
+    handoffTimer = setTimeout(() => {
+      handoff = false;
+    }, HANDOFF_MS);
+    return;
+  }
+  consume(evt);
   if (code === KEY_DOWN) {
     if (index < rows.length - 1) focusRow(index + 1);
   } else if (code === KEY_UP) {
     if (index > 0) focusRow(index - 1);
-    else if (!enterMetaRow()) closePanel(true);
+    else closePanel(true);
   } else if (code === KEY_LEFT) {
     closePanel(true);
   } else if (code === KEY_ENTER) {
     playItem(items[index]);
-  } else if (code === KEY_RIGHT) {
-    toggleMetadataDescription();
   } else {
     // BACK (and Escape on a simulator): the panel only; the video plays on.
     closePanel(false);
